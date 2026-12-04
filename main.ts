@@ -16,6 +16,7 @@
 // no install, no build step.
 
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -71,11 +72,33 @@ function outputDirectory(): string {
   return GRADER_OUTPUT_DIR;
 }
 
-// Empty a directory and recreate it, so a stale file from an earlier run
-// can never survive into this hand-in.
+// Empty a directory's contents without removing the directory itself:
+// in the grader the output directory is a mount point this program may
+// not remove, rename or chmod, so only the entries inside it go. An
+// entry left by an earlier run may be read-only (the repository is
+// read-only in the grader, and the copies inherit its modes), so give
+// each entry plain modes before removing it.
 function freshDirectory(path: string): void {
-  rmSync(path, { recursive: true, force: true });
   mkdirSync(path, { recursive: true });
+  for (const name of readdirSync(path)) {
+    const child = join(path, name);
+    plainModes(child);
+    rmSync(child, { recursive: true, force: true });
+  }
+}
+
+// Give a tree ordinary modes: every file 0644, every directory 0755.
+// Copies inherit the repository's read-only modes, and the gate wants
+// the handed-in files readable by anyone; a later run also needs the
+// directories writable to clear them again.
+function plainModes(path: string): void {
+  const st = lstatSync(path);
+  if (st.isDirectory()) {
+    for (const name of readdirSync(path)) plainModes(join(path, name));
+    chmodSync(path, 0o755);
+  } else {
+    chmodSync(path, 0o644);
+  }
 }
 
 // Count every file and directory under a path, for the summary line.
@@ -123,6 +146,9 @@ function handIn(repo: string, outDir: string): { dossierBytes: number; gameEntri
       }
     }
     cpSync(source, target, { recursive: true });
+    // The copies carry the repository's read-only modes; the gate
+    // wants every handed-in file 0644 and every directory 0755.
+    plainModes(target);
   }
 
   // 4. Build the dossier from the output directory, twice, and demand the
@@ -135,7 +161,9 @@ function handIn(repo: string, outDir: string): { dossierBytes: number; gameEntri
   }
 
   // 5. Write the dossier next to the trees it describes.
-  writeFileSync(join(outDir, 'dossier.json'), firstBuild);
+  const dossierPath = join(outDir, 'dossier.json');
+  writeFileSync(dossierPath, firstBuild);
+  chmodSync(dossierPath, 0o644);
 
   return {
     dossierBytes: firstBuild.byteLength,
